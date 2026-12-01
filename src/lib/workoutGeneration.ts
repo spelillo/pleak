@@ -1,4 +1,4 @@
-import type { Exercise, WorkoutExercise, WorkoutSet } from "@/lib/types";
+import type { Exercise, WorkoutExercise } from "@/lib/types";
 
 export const PRIMARY_TARGETS = ["Chest", "Back", "Shoulders", "Arms", "Legs", "Glutes", "Core"] as const;
 export type PrimaryTarget = (typeof PRIMARY_TARGETS)[number];
@@ -106,25 +106,13 @@ function shuffle<T>(items: T[]): T[] {
   return result;
 }
 
-export function buildDefaultSets(
-  exerciseType: string,
-  count: number = DEFAULT_SETS,
-  reps: number = DEFAULT_REPS,
-  weight?: number,
-): WorkoutSet[] {
-  return Array.from({ length: Math.max(0, count) }, (_, i) => ({
-    setNumber: i + 1,
-    ...(exerciseType === "cardio" ? {} : { reps, weight }),
-    completed: false,
-  }));
-}
-
 export function toWorkoutExercise(exercise: Exercise): WorkoutExercise {
   return {
     exerciseId: exercise.id,
     name: exercise.name,
     exerciseType: exercise.exerciseType,
-    sets: buildDefaultSets(exercise.exerciseType),
+    // No sets up front — a set only exists once the user logs it.
+    sets: [],
   };
 }
 
@@ -253,6 +241,7 @@ export function generateDraftExercises(
 }
 
 export function estimateDurationMinutes(exercises: WorkoutExercise[]): number {
-  const totalSets = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
+  // Sets aren't planned ahead of time, so estimate a typical count per exercise.
+  const totalSets = exercises.reduce((sum, ex) => sum + Math.max(ex.sets.length, DEFAULT_SETS), 0);
   return Math.max(5, Math.round((totalSets * MINUTES_PER_SET_ESTIMATE) / 5) * 5);
 }

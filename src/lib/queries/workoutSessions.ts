@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost } from "@/lib/api";
+import { clearPendingFinish, healAndFlushPendingFinishes, postWithRetry, savePendingFinish } from "@/lib/pendingFinishQueue";
 import type { WorkoutExercise, WorkoutSession } from "@/lib/types";
 
 function sessionsKey(userId: string) {
@@ -25,7 +26,13 @@ interface StartSessionInput {
 export function useWorkoutSessions(userId: string | undefined) {
   return useQuery({
     queryKey: sessionsKey(userId ?? ""),
-    queryFn: () => apiGet<WorkoutSession[]>("workoutSessions", { action: "list", userId }),
+    queryFn: async () => {
+      const sessions = await apiGet<WorkoutSession[]>("workoutSessions", { action: "list", userId });
+      // Heal any session whose "finish" write never reached the backend
+      // (app killed mid-request) before it's ever rendered as active, and
+      // retry that write in the background. See pendingFinishQueue.ts.
+      return healAndFlushPendingFinishes(sessions);
+    },
     enabled: !!userId,
     // This cache is written to almost entirely via optimistic mutations
     // (start/update/delete above all treat local state as authoritative —
@@ -102,6 +109,31 @@ export function useUpdateWorkoutSession(userId: string) {
       queryClient.setQueryData<WorkoutSession[]>(sessionsKey(userId), (old) =>
         (old ?? []).map((s) => (s.id === input.id ? { ...s, ...input } : s)),
       );
+    },
+  });
+}
+
+// Same optimistic patch as useUpdateWorkoutSession, but for the one write
+// that must not silently get lost: flipping isActive:false when a workout
+// is finished. The patch is persisted to localStorage before the network
+// call and only cleared on confirmed success, and the call itself retries
+// with backoff — see pendingFinishQueue.ts for why (this is what stops a
+// finished workout from reappearing as a live timer the next time the app
+// opens, and being destructively deleted from that screen).
+export function useFinishWorkoutSession(userId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Partial<WorkoutSession> & { id: string }) =>
+      postWithRetry<WorkoutSession>("workoutSessions", "update", input),
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({ queryKey: sessionsKey(userId) });
+      savePendingFinish(input);
+      queryClient.setQueryData<WorkoutSession[]>(sessionsKey(userId), (old) =>
+        (old ?? []).map((s) => (s.id === input.id ? { ...s, ...input } : s)),
+      );
+    },
+    onSuccess: (_data, input) => {
+      clearPendingFinish(input.id);
     },
   });
 }

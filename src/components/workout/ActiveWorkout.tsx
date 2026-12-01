@@ -24,10 +24,15 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Modal } from "@/components/ui/Modal";
 import { ExercisePicker } from "@/components/workout/ExercisePicker";
 import { useExercises } from "@/lib/queries/exercises";
-import { useDeleteWorkoutSession, useUpdateWorkoutSession, useWorkoutSessions } from "@/lib/queries/workoutSessions";
+import {
+  useDeleteWorkoutSession,
+  useFinishWorkoutSession,
+  useUpdateWorkoutSession,
+  useWorkoutSessions,
+} from "@/lib/queries/workoutSessions";
 import { useAuth } from "@/contexts/auth-context";
 import { WeightValue } from "@/components/ui/WeightValue";
-import { REPS_INCREMENT, toWorkoutExercise } from "@/lib/workoutGeneration";
+import { DEFAULT_REPS, REPS_INCREMENT, toWorkoutExercise } from "@/lib/workoutGeneration";
 import { formatWeight, fromLb, otherUnit, toLb, weightIncrement } from "@/lib/units";
 import { getExercisePR, getLastCompletedSet } from "@/lib/personalRecords";
 import { cn } from "@/lib/cn";
@@ -44,27 +49,39 @@ function formatElapsed(totalSeconds: number) {
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
-function firstIncompleteSetIndex(sets: WorkoutSet[]) {
-  const index = sets.findIndex((s) => !s.completed);
-  return index === -1 ? Math.max(0, sets.length - 1) : index;
-}
-
 function firstUnfinishedExerciseIndex(exercises: WorkoutExercise[]) {
   const index = exercises.findIndex((ex) => !ex.finished);
   return index === -1 ? 0 : index;
 }
 
-// A fresh next set carries over the previous set's weight/reps (or
-// distance/duration for cardio) rather than resetting to blank.
-function nextSetFrom(sets: WorkoutSet[]): WorkoutSet {
-  const last = sets[sets.length - 1];
+function isSameCalendarDay(a: Date, b: Date) {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+// Only sets the user actually logged are stored. Older sessions may still
+// carry pre-planned or placeholder sets that were never completed; those are
+// dropped so they can't be saved back or show up as "incomplete".
+function onlyLoggedSets(exercises: WorkoutExercise[]): WorkoutExercise[] {
+  return exercises.map((ex) => ({
+    ...ex,
+    sets: ex.sets.filter((s) => s.completed).map((s, i) => ({ ...s, setNumber: i + 1 })),
+  }));
+}
+
+// The values the set editor starts with for an exercise. Nothing here is
+// saved until the user taps "Complete Set". It carries over the last logged
+// set's weight/reps (or distance/duration for cardio), or falls back to any
+// leftover planned values from an older session, then to the default reps.
+function draftFor(exercise: WorkoutExercise, fallback?: WorkoutSet): WorkoutSet {
+  const source = exercise.sets[exercise.sets.length - 1] ?? fallback;
+  const isCardio = exercise.exerciseType === "cardio";
   return {
-    setNumber: sets.length + 1,
+    setNumber: exercise.sets.length + 1,
     completed: false,
-    weight: last?.weight,
-    reps: last?.reps,
-    distance: last?.distance,
-    duration: last?.duration,
+    weight: source?.weight,
+    reps: source?.reps ?? (isCardio ? undefined : DEFAULT_REPS),
+    distance: source?.distance,
+    duration: source?.duration,
   };
 }
 
@@ -187,12 +204,14 @@ export function ActiveWorkout({
   const { data: library } = useExercises();
   const { data: pastSessions } = useWorkoutSessions(userId);
   const updateSession = useUpdateWorkoutSession(userId);
+  const finishSession = useFinishWorkoutSession(userId);
   const deleteSession = useDeleteWorkoutSession(userId);
-  const [exercises, setExercises] = useState<WorkoutExercise[]>(session.exercises);
+  const [exercises, setExercises] = useState<WorkoutExercise[]>(() => onlyLoggedSets(session.exercises));
   const [currentIndex, setCurrentIndex] = useState(() => firstUnfinishedExerciseIndex(session.exercises));
-  const [currentSetIndex, setCurrentSetIndex] = useState(() =>
-    firstIncompleteSetIndex(session.exercises[firstUnfinishedExerciseIndex(session.exercises)]?.sets ?? []),
-  );
+  // The in-progress set shown in the editor. It's keyed to an exercise so
+  // switching exercises re-seeds it, and it lives outside `exercises` so an
+  // unlogged set is never saved.
+  const [draftState, setDraftState] = useState<{ exerciseId: string; set: WorkoutSet } | null>(null);
   const [showFinishWorkoutWarning, setShowFinishWorkoutWarning] = useState(false);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [showAddExercise, setShowAddExercise] = useState(false);
@@ -212,9 +231,9 @@ export function ActiveWorkout({
 
   useEffect(() => {
     const initialIndex = firstUnfinishedExerciseIndex(session.exercises);
-    setExercises(session.exercises);
+    setExercises(onlyLoggedSets(session.exercises));
     setCurrentIndex(initialIndex);
-    setCurrentSetIndex(firstIncompleteSetIndex(session.exercises[initialIndex]?.sets ?? []));
+    setDraftState(null);
     const pause = loadPauseState(session.id);
     setPausedAt(pause.pausedAt);
     setTotalPausedMs(pause.totalPausedMs);
@@ -245,51 +264,28 @@ export function ActiveWorkout({
     if (exercises.length !== prevLengthRef.current) {
       const clamped = Math.max(0, Math.min(currentIndex, exercises.length - 1));
       setCurrentIndex(clamped);
-      setCurrentSetIndex(firstIncompleteSetIndex(exercises[clamped]?.sets ?? []));
       prevLengthRef.current = exercises.length;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exercises]);
 
-  // Fill in what we already know: the first set of an exercise starts from
-  // what was lifted last time instead of a blank weight.
   const pastCompleted = (pastSessions ?? []).filter((s) => s.id !== session.id && !s.isActive);
   const lastTime = (() => {
     const ex = exercises[currentIndex];
     return ex ? getLastCompletedSet(ex.exerciseId, pastCompleted) : null;
   })();
-  useEffect(() => {
-    const ex = exercises[currentIndex];
-    const set = ex?.sets[currentSetIndex];
-    if (!ex || !set || set.completed || !lastTime) return;
-    if (ex.sets.some((s) => s.completed)) return;
-    const isCardio = ex.exerciseType === "cardio";
-    const blank = isCardio ? set.distance == null && set.duration == null : set.weight == null;
-    if (!blank) return;
-    setExercises((prev) =>
-      prev.map((e, i) =>
-        i !== currentIndex
-          ? e
-          : {
-              ...e,
-              // Every planned set that's still blank gets last time's numbers.
-              sets: e.sets.map((s) =>
-                s.completed
-                  ? s
-                  : isCardio
-                    ? {
-                        ...s,
-                        distance: s.distance ?? lastTime.distance,
-                        duration: s.duration ?? lastTime.duration,
-                      }
-                    : { ...s, weight: s.weight ?? lastTime.weight, reps: lastTime.reps ?? s.reps },
-              ),
-            },
-      ),
-    );
-    // lastTime is derived from these.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentIndex, currentSetIndex, pastSessions, exercises[currentIndex]?.exerciseId]);
+  const current = exercises[currentIndex];
+  // The first set of an exercise starts from what was lifted last time,
+  // falling back to any planned values left on an older session.
+  const draft = current
+    ? draftState?.exerciseId === current.exerciseId
+      ? draftState.set
+      : draftFor(
+          current,
+          lastTime ??
+            session.exercises.find((ex) => ex.exerciseId === current.exerciseId)?.sets.find((s) => !s.completed),
+        )
+    : undefined;
 
   // Keep the current exercise in view on the rail, with its neighbours
   // peeking in from either side.
@@ -325,21 +321,10 @@ export function ActiveWorkout({
     }
   }
 
-  // Navigating to an exercise whose sets are all already complete opens a
-  // fresh set (carried-over weight/reps) rather than a read-only view —
-  // there's no cap on sets, so you can always add another.
+  // There's no cap on sets, so any exercise always shows the editor for
+  // its next set (seeded from the last logged one).
   function goToExercise(index: number) {
-    const clamped = Math.max(0, Math.min(index, exercises.length - 1));
-    const target = exercises[clamped];
-    if (target && target.sets.length > 0 && target.sets.every((s) => s.completed)) {
-      const newSet = nextSetFrom(target.sets);
-      setExercises((prev) => prev.map((ex, i) => (i !== clamped ? ex : { ...ex, sets: [...ex.sets, newSet] })));
-      setCurrentIndex(clamped);
-      setCurrentSetIndex(target.sets.length);
-    } else {
-      setCurrentIndex(clamped);
-      setCurrentSetIndex(firstIncompleteSetIndex(target?.sets ?? []));
-    }
+    setCurrentIndex(Math.max(0, Math.min(index, exercises.length - 1)));
   }
 
   function handleNextExercise() {
@@ -351,48 +336,20 @@ export function ActiveWorkout({
   }
 
   function updateCurrentSet(patch: Partial<WorkoutSet>) {
-    setExercises((prev) =>
-      prev.map((ex, i) =>
-        i !== currentIndex
-          ? ex
-          : { ...ex, sets: ex.sets.map((s, si) => (si !== currentSetIndex ? s : { ...s, ...patch })) },
-      ),
-    );
+    if (!current || !draft) return;
+    setDraftState({ exerciseId: current.exerciseId, set: { ...draft, ...patch } });
   }
 
   // Weights are stored in pounds; the stepper works in the preferred unit
   // (2.5 kg or 5 lb plates), stepping from the value as shown so kg
   // entries don't drift.
   function stepCurrentWeight(delta: number) {
-    setExercises((prev) =>
-      prev.map((ex, i) =>
-        i !== currentIndex
-          ? ex
-          : {
-              ...ex,
-              sets: ex.sets.map((s, si) => {
-                if (si !== currentSetIndex) return s;
-                const shown = s.weight != null ? fromLb(s.weight, weightUnit) : 0;
-                return { ...s, weight: toLb(Math.max(0, shown + delta), weightUnit) };
-              }),
-            },
-      ),
-    );
+    const shown = draft?.weight != null ? fromLb(draft.weight, weightUnit) : 0;
+    updateCurrentSet({ weight: toLb(Math.max(0, shown + delta), weightUnit) });
   }
 
   function stepCurrentReps(delta: number) {
-    setExercises((prev) =>
-      prev.map((ex, i) =>
-        i !== currentIndex
-          ? ex
-          : {
-              ...ex,
-              sets: ex.sets.map((s, si) =>
-                si !== currentSetIndex ? s : { ...s, reps: Math.max(0, (s.reps ?? 0) + delta) },
-              ),
-            },
-      ),
-    );
+    updateCurrentSet({ reps: Math.max(0, (draft?.reps ?? 0) + delta) });
   }
 
   function fillBodyweight() {
@@ -410,35 +367,16 @@ export function ActiveWorkout({
   }
 
   // Completing a set never advances to the next exercise or marks it
-  // finished — that only happens via "Next Exercise". If this was the
-  // last set, a new one is appended (carrying over weight/reps) instead
-  // of stopping, since there's no cap on how many sets an exercise can have.
+  // finished — that only happens via "Next Exercise". The logged set is
+  // appended and the editor keeps the same values for the next one; no
+  // placeholder set is created.
   function completeCurrentSet() {
-    const current = exercises[currentIndex];
-    if (!current) return;
-    const set = current.sets[currentSetIndex];
-    if (!set) return;
-    const completedSet = { ...set, completed: true };
-    let sets = current.sets.map((s, i) => (i === currentSetIndex ? completedSet : s));
-    let nextIndex = sets.findIndex((s) => !s.completed);
-    if (nextIndex === -1) {
-      sets = [...sets, nextSetFrom(sets)];
-      nextIndex = sets.length - 1;
-    } else {
-      sets = sets.map((s, i) =>
-        i !== nextIndex
-          ? s
-          : {
-              ...s,
-              weight: completedSet.weight,
-              reps: completedSet.reps,
-              distance: completedSet.distance,
-              duration: completedSet.duration,
-            },
-      );
-    }
-    setExercises((prev) => prev.map((ex, i) => (i !== currentIndex ? ex : { ...ex, sets })));
-    setCurrentSetIndex(nextIndex);
+    if (!current || !draft) return;
+    const logged: WorkoutSet = { ...draft, setNumber: current.sets.length + 1, completed: true };
+    setExercises((prev) =>
+      prev.map((ex, i) => (i !== currentIndex ? ex : { ...ex, sets: [...ex.sets, logged] })),
+    );
+    setDraftState({ exerciseId: current.exerciseId, set: { ...logged, setNumber: logged.setNumber + 1, completed: false } });
   }
 
   // Shows the summary card immediately — every value it needs is already
@@ -457,7 +395,7 @@ export function ActiveWorkout({
 
     onFinished({ name: session.name, durationMins, exercises: exercisesToSave });
 
-    updateSession.mutate(
+    finishSession.mutate(
       {
         id: session.id,
         exercises: exercisesToSave,
@@ -489,9 +427,21 @@ export function ActiveWorkout({
     });
   }
 
-  const current = exercises[currentIndex];
-  const currentSet = current?.sets[currentSetIndex];
-  const showEditor = !!currentSet && !currentSet.completed;
+  // A session that's still isActive but started on an earlier calendar day
+  // almost certainly isn't really in progress — it's most likely a "finish"
+  // write that never reached the backend (see pendingFinishQueue.ts). The
+  // healing pass in useWorkoutSessions already fixes that automatically in
+  // the common case; this is the fallback for whatever it doesn't catch, so
+  // "discard" is never the only way out of a session that's actually already
+  // done.
+  function handleMarkAsFinished() {
+    finishSession.mutate(
+      { id: session.id, isActive: false, endTime: new Date().toISOString() },
+      { onError: () => onSaveError("Couldn't save this workout — check your connection and try again.") },
+    );
+    setShowCancelConfirm(false);
+  }
+
   const isCardio = current?.exerciseType === "cardio";
   const addedIds = new Set(exercises.map((ex) => ex.exerciseId));
   const availableToAdd = (library ?? []).filter((ex) => !addedIds.has(ex.id));
@@ -505,6 +455,7 @@ export function ActiveWorkout({
       )
     : -Infinity;
   const hasPR = Number.isFinite(currentPR);
+  const isStaleActiveSession = !isSameCalendarDay(new Date(session.startTime), new Date());
 
   return (
     <div className="mb-8">
@@ -626,10 +577,10 @@ export function ActiveWorkout({
               </div>
               <p className="mb-4 text-xs text-muted">{current.finished ? "Finished" : "Current exercise"}</p>
 
-              {showEditor && currentSet && (
+              {draft && (
                 <div className="rounded-md bg-surface-soft p-4">
                   <div className="mb-3 flex items-center justify-between gap-2">
-                    <p className="text-sm font-semibold text-ink">Set {currentSetIndex + 1}</p>
+                    <p className="text-sm font-semibold text-ink">Set {current.sets.length + 1}</p>
                     {!isCardio && hasPR && (
                       <span className="flex items-center gap-1 text-xs font-medium text-muted">
                         <Trophy size={14} weight="fill" className="text-brand-gold" />
@@ -659,7 +610,7 @@ export function ActiveWorkout({
                         <Input
                           type="number"
                           inputMode="decimal"
-                          value={currentSet.distance ?? ""}
+                          value={draft.distance ?? ""}
                           onChange={(e) =>
                             updateCurrentSet({ distance: e.target.value ? Number(e.target.value) : undefined })
                           }
@@ -670,7 +621,7 @@ export function ActiveWorkout({
                         <Input
                           type="number"
                           inputMode="numeric"
-                          value={currentSet.duration ?? ""}
+                          value={draft.duration ?? ""}
                           onChange={(e) =>
                             updateCurrentSet({ duration: e.target.value ? Number(e.target.value) : undefined })
                           }
@@ -682,14 +633,14 @@ export function ActiveWorkout({
                       <div>
                         <p className="mb-1.5 flex items-baseline justify-between gap-2 text-xs text-muted">
                           <span>Weight ({weightUnit})</span>
-                          {currentSet.weight != null && (
+                          {draft.weight != null && (
                             <span className="tabular text-[0.7rem]">
-                              {formatWeight(currentSet.weight, otherUnit(weightUnit))}
+                              {formatWeight(draft.weight, otherUnit(weightUnit))}
                             </span>
                           )}
                         </p>
                         <Stepper
-                          value={currentSet.weight != null ? fromLb(currentSet.weight, weightUnit) : undefined}
+                          value={draft.weight != null ? fromLb(draft.weight, weightUnit) : undefined}
                           onStep={stepCurrentWeight}
                           onChange={(v) => updateCurrentSet({ weight: v == null ? undefined : toLb(v, weightUnit) })}
                           step={weightIncrement(weightUnit)}
@@ -711,7 +662,7 @@ export function ActiveWorkout({
                       <div>
                         <p className="mb-1.5 text-xs text-muted">Reps</p>
                         <Stepper
-                          value={currentSet.reps}
+                          value={draft.reps}
                           onStep={stepCurrentReps}
                           onChange={(v) => updateCurrentSet({ reps: v })}
                           step={REPS_INCREMENT}
@@ -727,17 +678,12 @@ export function ActiveWorkout({
                 </div>
               )}
 
-              {current.sets.some((s) => s.completed) && (
-                <div className={cn("overflow-hidden rounded-md bg-surface-soft", showEditor && "mt-3")}>
-                  {current.sets.map(
-                    (set, i) =>
-                      set.completed && <CompletedSetRow key={i} set={set} index={i} isCardio={isCardio} />,
-                  )}
+              {current.sets.length > 0 && (
+                <div className="mt-3 overflow-hidden rounded-md bg-surface-soft">
+                  {current.sets.map((set, i) => (
+                    <CompletedSetRow key={i} set={set} index={i} isCardio={isCardio} />
+                  ))}
                 </div>
-              )}
-
-              {!currentSet && (
-                <EmptyState icon={<Barbell size={20} />} title="No sets yet" description="This exercise has no sets." />
               )}
             </Card>
           )}
@@ -830,11 +776,25 @@ export function ActiveWorkout({
 
       {showCancelConfirm && (
         <Modal onClose={() => setShowCancelConfirm(false)} ariaLabel="Cancel workout" className="max-w-sm p-6">
-          <h3 className="mb-2 text-lg font-semibold text-ink">Cancel this workout?</h3>
+          <h3 className="mb-2 text-lg font-semibold text-ink">
+            {isStaleActiveSession ? "Unfinished workout from earlier" : "Cancel this workout?"}
+          </h3>
           <p className="mb-5 text-sm text-muted">
-            This discards everything logged in this session and can't be undone.
+            {isStaleActiveSession
+              ? "This session started on a previous day and was likely already finished — the save just didn't go through. Mark it as finished to keep it in your history, or discard it."
+              : "This discards everything logged in this session and can't be undone."}
           </p>
           <div className="flex flex-col gap-2">
+            {isStaleActiveSession && (
+              <Button
+                variant="primary"
+                className="w-full"
+                onClick={handleMarkAsFinished}
+                disabled={finishSession.isPending}
+              >
+                {finishSession.isPending ? "Saving…" : "Mark as finished"}
+              </Button>
+            )}
             <motion.button
               type="button"
               onClick={handleCancelWorkout}
