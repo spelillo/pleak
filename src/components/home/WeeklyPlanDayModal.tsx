@@ -1,18 +1,25 @@
 import { useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { ArrowLeft, ArrowsClockwise, Barbell, Plus, Trash, X } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowsClockwise, Barbell, PencilSimple, Plus, Trash, X } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { springDefault } from "@/lib/motion";
+import { StepTrack } from "@/components/ui/StepTrack";
 import { ExercisePicker } from "@/components/workout/ExercisePicker";
 import { useExercises } from "@/lib/queries/exercises";
 import { useSaveWeeklyPlanDay, useDeleteWeeklyPlanDay } from "@/lib/queries/weeklyPlans";
 import { useStartWorkoutSession, useWorkoutSessions } from "@/lib/queries/workoutSessions";
-import { generateDraftExercises, toWorkoutExercise, WORKOUT_TYPES, type WorkoutTypeOption } from "@/lib/workoutGeneration";
-import type { WeeklyPlanDay, WorkoutExercise } from "@/lib/types";
+import {
+  generateDraftExercises,
+  toWorkoutExercise,
+  WORKOUT_TYPES,
+  type MovementType,
+  type WorkoutTypeOption,
+} from "@/lib/workoutGeneration";
+import type { Exercise, WeeklyPlanDay, WorkoutExercise } from "@/lib/types";
 
 type Step = "type" | "choice" | "curate";
 
@@ -48,13 +55,33 @@ export function WeeklyPlanDayModal({
   const reduceMotion = useReducedMotion();
 
   const [step, setStep] = useState<Step>(existing ? "curate" : "type");
-  const [selectedType, setSelectedType] = useState<WorkoutTypeOption | null>(null);
+  // A day saved as "just the type" comes back with only its title, so
+  // recover the type from it to keep shuffle/generate available.
+  const [selectedType, setSelectedType] = useState<WorkoutTypeOption | null>(
+    () => WORKOUT_TYPES.find((t) => existing?.title === `${t.label} Day`) ?? null,
+  );
+  const [dayId] = useState(() => existing?.id ?? crypto.randomUUID());
   const [title, setTitle] = useState(existing?.title ?? "");
   const [draft, setDraft] = useState<WorkoutExercise[]>(existing?.exercises ?? []);
   const [showPicker, setShowPicker] = useState(false);
+  // Index of the exercise being swapped, whose row shows the picker.
+  const [swappingIndex, setSwappingIndex] = useState<number | null>(null);
 
   const draftIds = new Set(draft.map((ex) => ex.exerciseId));
   const availableToAdd = (library ?? []).filter((ex) => !draftIds.has(ex.id));
+
+  function buildDay(dayTitle: string, exercises: WorkoutExercise[]): WeeklyPlanDay {
+    return {
+      id: dayId,
+      weeklyPlanId,
+      weekStartDate,
+      dayOfWeek,
+      title: dayTitle,
+      isRestDay: false,
+      exercises,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+    };
+  }
 
   function handleSelectType(type: WorkoutTypeOption) {
     setSelectedType(type);
@@ -63,8 +90,7 @@ export function WeeklyPlanDayModal({
   }
 
   function handleSaveTypeOnly() {
-    saveDay.mutate(
-      { id: existing?.id, dayOfWeek, title: title || `${selectedType?.label} Day`, exercises: [] },
+    saveDay.mutate(buildDay(title || `${selectedType?.label} Day`, []),
       { onError: () => onError("Couldn't save your plan — check your connection.") },
     );
     onClose();
@@ -82,11 +108,45 @@ export function WeeklyPlanDayModal({
 
   function handleRemoveExercise(index: number) {
     setDraft((prev) => prev.filter((_, i) => i !== index));
+    setSwappingIndex(null);
+  }
+
+  // Replaces the exercise in place, keeping its position. Its planned sets
+  // carry over when the new exercise is logged the same way (weights vs
+  // cardio); otherwise it gets that type's default sets.
+  function handleSwapExercise(index: number, replacement: Exercise) {
+    setDraft((prev) =>
+      prev.map((current, i) => {
+        if (i !== index) return current;
+        const next = toWorkoutExercise(replacement);
+        return next.exerciseType === current.exerciseType
+          ? { ...next, sets: current.sets.map((set) => ({ ...set, completed: false })) }
+          : next;
+      }),
+    );
+    setSwappingIndex(null);
+  }
+
+  // Same primary muscle group first, so the obvious swaps are one tap away.
+  function swapSuggestions(index: number): Exercise[] {
+    const current = library?.find((ex) => ex.id === draft[index]?.exerciseId);
+    const group = current?.muscleGroups[0];
+    if (!group) return [];
+    return availableToAdd.filter((ex) => ex.muscleGroups[0] === group && ex.category === current.category);
+  }
+
+  // A new exercise made while swapping most likely works the same muscles.
+  function swapCreateDefaults(index: number) {
+    const current = library?.find((ex) => ex.id === draft[index]?.exerciseId);
+    if (!current) return undefined;
+    return {
+      muscleGroups: current.muscleGroups,
+      movementType: (current.movementType ?? undefined) as MovementType | undefined,
+    };
   }
 
   function handleSave() {
-    saveDay.mutate(
-      { id: existing?.id, dayOfWeek, title: title || "Workout", exercises: draft },
+    saveDay.mutate(buildDay(title || "Workout", draft),
       { onError: () => onError("Couldn't save your plan — check your connection.") },
     );
     onClose();
@@ -111,13 +171,19 @@ export function WeeklyPlanDayModal({
     // a failed save doesn't leave a workout session started from exercises
     // that never made it into the plan.
     try {
-      await saveDay.mutateAsync({ id: existing?.id, dayOfWeek, title: title || "Workout", exercises: draft });
+      await saveDay.mutateAsync(buildDay(title || "Workout", draft));
     } catch {
       onError("Couldn't save your plan — check your connection.");
       return;
     }
     startSession.mutate(
-      { username, name: title || "Workout", exercises: draft, startTime: new Date().toISOString() },
+      {
+        id: crypto.randomUUID(),
+        username,
+        name: title || "Workout",
+        exercises: draft,
+        startTime: new Date().toISOString(),
+      },
       { onError: () => onError("Couldn't start the workout — check your connection and try again.") },
     );
     onStartWorkout();
@@ -125,7 +191,7 @@ export function WeeklyPlanDayModal({
 
   return (
     <Modal onClose={onClose} ariaLabel={`Plan ${dayLabel}`} className="max-w-lg">
-      <div className="flex items-center justify-between border-b border-hairline p-4">
+      <div className="flex items-center justify-between px-5 pb-3 pt-5">
         <div className="flex items-center gap-2">
           {step !== "type" && !existing && (
             <button
@@ -150,6 +216,14 @@ export function WeeklyPlanDayModal({
       </div>
 
       <div className="overflow-y-auto p-5">
+        {/* Planning a new day is one path: type, how to plan it, exercises. */}
+        {!existing && (
+          <StepTrack
+            steps={["Type", "Plan", "Exercises"]}
+            current={{ type: 0, choice: 1, curate: 2 }[step]}
+            className="mb-5"
+          />
+        )}
         {step === "type" && (
           <div className="flex flex-col gap-3">
             <p className="mb-1 text-sm text-muted">What kind of workout?</p>
@@ -160,7 +234,7 @@ export function WeeklyPlanDayModal({
                 onClick={() => handleSelectType(type)}
                 whileTap={reduceMotion ? undefined : { scale: 0.98 }}
                 transition={springDefault}
-                className="rounded-lg border border-hairline bg-surface-soft px-4 py-4 text-left transition-colors hover:bg-surface-card"
+                className="rounded-md bg-surface-soft px-4 py-3.5 text-left transition-[background-color,transform] duration-100 hover:bg-surface-card active:scale-[0.98] active:bg-surface-strong"
               >
                 <p className="text-base font-semibold text-ink">{type.label}</p>
                 <p className="text-sm text-muted">{type.description}</p>
@@ -178,7 +252,7 @@ export function WeeklyPlanDayModal({
               disabled={saveDay.isPending}
               whileTap={reduceMotion ? undefined : { scale: 0.98 }}
               transition={springDefault}
-              className="rounded-lg border border-hairline bg-surface-soft px-4 py-4 text-left transition-colors hover:bg-surface-card disabled:opacity-50"
+              className="rounded-md bg-surface-soft px-4 py-3.5 text-left transition-[background-color,transform] duration-100 hover:bg-surface-card active:scale-[0.98] active:bg-surface-strong disabled:opacity-50"
             >
               <p className="text-sm font-semibold text-ink">Just save the type</p>
               <p className="text-xs text-muted">Pick exercises later, right before you work out.</p>
@@ -188,7 +262,7 @@ export function WeeklyPlanDayModal({
               onClick={handleGenerateAndCurate}
               whileTap={reduceMotion ? undefined : { scale: 0.98 }}
               transition={springDefault}
-              className="rounded-lg border border-hairline bg-surface-soft px-4 py-4 text-left transition-colors hover:bg-surface-card"
+              className="rounded-md bg-surface-soft px-4 py-3.5 text-left transition-[background-color,transform] duration-100 hover:bg-surface-card active:scale-[0.98] active:bg-surface-strong"
             >
               <p className="text-sm font-semibold text-ink">Generate exercises now</p>
               <p className="text-xs text-muted">Curate a full exercise list you can edit later.</p>
@@ -218,22 +292,59 @@ export function WeeklyPlanDayModal({
             </div>
 
             {draft.length === 0 ? (
-              <EmptyState icon={<Barbell size={20} />} title="No exercises yet" description="Add exercises below." />
+              <EmptyState
+                icon={<Barbell size={20} />}
+                title="No exercises yet"
+                description={selectedType ? "Tap shuffle to generate some, or add them below." : "Add exercises below."}
+              />
             ) : (
               <div className="flex flex-col gap-3">
                 {draft.map((exercise, index) => (
-                  <Card key={exercise.exerciseId} variant="outline" className="flex items-center justify-between gap-3">
-                    <p className="min-w-0 truncate text-sm font-medium text-ink">
-                      {index + 1}. {exercise.name}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveExercise(index)}
-                      aria-label={`Remove ${exercise.name}`}
-                      className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted hover:text-error"
-                    >
-                      <Trash size={16} />
-                    </button>
+                  <Card key={exercise.exerciseId} variant="outline">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="min-w-0 truncate text-sm font-medium text-ink">
+                        {index + 1}. {exercise.name}
+                      </p>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPicker(false);
+                            setSwappingIndex((current) => (current === index ? null : index));
+                          }}
+                          aria-label={`Swap ${exercise.name}`}
+                          aria-expanded={swappingIndex === index}
+                          className={
+                            swappingIndex === index
+                              ? "flex size-8 items-center justify-center rounded-full bg-brand-blue/12 text-brand-blue"
+                              : "flex size-8 items-center justify-center rounded-full text-muted hover:text-brand-blue"
+                          }
+                        >
+                          <PencilSimple size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveExercise(index)}
+                          aria-label={`Remove ${exercise.name}`}
+                          className="flex size-8 items-center justify-center rounded-full text-muted hover:text-error"
+                        >
+                          <Trash size={16} />
+                        </button>
+                      </div>
+                    </div>
+                    {swappingIndex === index && (
+                      <div className="mt-3">
+                        <ExercisePicker
+                          exercises={availableToAdd}
+                          suggestions={swapSuggestions(index)}
+                          suggestionsLabel={`Swap for another ${library?.find((ex) => ex.id === exercise.exerciseId)?.muscleGroups[0]?.toLowerCase() ?? ""} exercise, or search`}
+                          onSelect={(ex) => handleSwapExercise(index, ex)}
+                          placeholder={`Replace ${exercise.name}…`}
+                          allowCreate
+                          createDefaults={swapCreateDefaults(index)}
+                        />
+                      </div>
+                    )}
                   </Card>
                 ))}
               </div>
@@ -241,8 +352,11 @@ export function WeeklyPlanDayModal({
 
             <button
               type="button"
-              onClick={() => setShowPicker((v) => !v)}
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-hairline px-4 py-3 text-sm font-medium text-muted transition-colors hover:border-brand-blue hover:text-ink"
+              onClick={() => {
+                setSwappingIndex(null);
+                setShowPicker((v) => !v);
+              }}
+              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md bg-brand-blue/10 px-4 py-3 text-sm font-semibold text-brand-blue transition-[background-color,transform] duration-100 active:scale-[0.98] active:bg-brand-blue/15"
             >
               <Plus size={16} weight="bold" />
               Add exercise
@@ -258,6 +372,8 @@ export function WeeklyPlanDayModal({
                   }}
                   placeholder="Search exercises to add…"
                   autoFocus
+                  allowCreate
+                  createDefaults={{ movementType: selectedType?.movementType }}
                 />
               </div>
             )}

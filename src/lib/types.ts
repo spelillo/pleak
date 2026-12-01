@@ -1,17 +1,21 @@
-// Data shapes for the Pleak Apps Script API. Mirrors the sheet tabs defined
-// in apps-script/Config.gs. Field set is trimmed from the original LifeBud
-// schema per the Phase 1 scope decisions (no billing, social, GPS, AI, or
-// password fields) — see docs/design-guidelines.md and the project plan.
+import type { AiPlanConfig } from "./planBuilder";
+
+// Data shapes for Pleak's data. Mirrors the Supabase tables in
+// supabase/migrations (snake_case there; src/lib/api.ts converts). Field
+// set is trimmed from the original LifeBud schema per the Phase 1 scope
+// decisions (no billing, social, GPS, AI, or password fields) — see
+// docs/design-guidelines.md and the project plan.
 
 export interface User {
   id: string;
-  googleId: string;
+  googleId?: string | null; // set for accounts that first signed in with Google
   email: string;
   displayName: string;
   dateOfBirth?: string;
   sex?: "M" | "F";
   height?: number;
-  weight?: number;
+  weight?: number; // body weight, always stored in pounds
+  weightUnit?: "lb" | "kg"; // how weights are shown and typed; defaults to lb
   age?: number;
   streak?: number;
   createdAt: string;
@@ -125,6 +129,9 @@ export interface WeeklyWorkoutPlan {
   userId: string;
   name: string;
   isActive: boolean;
+  // Set when the plan was made with "Help build my plan"; drives the
+  // weekly refresh (see src/lib/planBuilder.ts).
+  aiConfig?: AiPlanConfig | null;
   createdAt: string;
   updatedAt: string;
 }

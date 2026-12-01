@@ -7,6 +7,7 @@ import {
   CaretLeft,
   CaretRight,
   CaretUp,
+  Check,
   CheckCircle,
   Minus,
   Pause,
@@ -30,9 +31,12 @@ import {
   useWorkoutSessions,
 } from "@/lib/queries/workoutSessions";
 import { useAuth } from "@/contexts/auth-context";
-import { DEFAULT_REPS, REPS_INCREMENT, WEIGHT_INCREMENT, toWorkoutExercise } from "@/lib/workoutGeneration";
-import { getExercisePR } from "@/lib/personalRecords";
+import { WeightValue } from "@/components/ui/WeightValue";
+import { DEFAULT_REPS, REPS_INCREMENT, toWorkoutExercise } from "@/lib/workoutGeneration";
+import { formatWeight, fromLb, otherUnit, toLb, weightIncrement } from "@/lib/units";
+import { getExercisePR, getLastCompletedSet } from "@/lib/personalRecords";
 import { cn } from "@/lib/cn";
+import { clearPauseState, loadPauseState, savePauseState } from "@/lib/workoutPause";
 import type { WorkoutSummary } from "@/components/workout/WorkoutSummaryModal";
 import type { Exercise, WorkoutExercise, WorkoutSession, WorkoutSet } from "@/lib/types";
 
@@ -86,39 +90,42 @@ function Stepper({
   onStep,
   onChange,
   step,
+  decimal = false,
 }: {
   value: number | undefined;
   onStep: (delta: number) => void;
   onChange: (value: number | undefined) => void;
   step: number;
+  decimal?: boolean;
 }) {
   const reduceMotion = useReducedMotion();
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-1.5">
       <motion.button
         type="button"
         onClick={() => onStep(-step)}
         whileTap={reduceMotion ? undefined : { scale: 0.97 }}
         transition={springDefault}
-        className="flex size-10 shrink-0 items-center justify-center rounded-full border border-hairline text-ink transition-colors"
+        className="flex size-10 shrink-0 items-center justify-center rounded-full bg-surface-card text-ink transition-colors active:bg-surface-strong"
         aria-label="Decrease"
       >
         <Minus size={16} />
       </motion.button>
       <input
         type="number"
-        inputMode="numeric"
+        inputMode={decimal ? "decimal" : "numeric"}
+        step={decimal ? "any" : undefined}
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value ? Math.max(0, Number(e.target.value)) : undefined)}
-        className="h-11 min-w-0 flex-1 rounded-md border border-hairline bg-canvas text-center text-xl font-semibold text-ink outline-none focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/20"
+        className="h-11 min-w-0 flex-1 tabular rounded-md border border-transparent bg-surface-card text-center text-xl font-semibold text-ink outline-none focus:border-brand-blue focus:ring-4 focus:ring-brand-blue/15"
       />
       <motion.button
         type="button"
         onClick={() => onStep(step)}
         whileTap={reduceMotion ? undefined : { scale: 0.97 }}
         transition={springDefault}
-        className="flex size-10 shrink-0 items-center justify-center rounded-full border border-hairline text-ink transition-colors"
+        className="flex size-10 shrink-0 items-center justify-center rounded-full bg-surface-card text-ink transition-colors active:bg-surface-strong"
         aria-label="Increase"
       >
         <Plus size={16} />
@@ -168,7 +175,7 @@ function CompletedSetRow({ set, index, isCardio }: { set: WorkoutSet; index: num
             <>
               <div className="flex justify-between">
                 <span className="text-muted">Weight:</span>
-                <span className="text-ink">{set.weight ?? 0} lbs</span>
+                <WeightValue lb={set.weight ?? 0} className="text-ink" />
               </div>
               <div className="flex justify-between">
                 <span className="text-muted">Reps:</span>
@@ -193,7 +200,7 @@ export function ActiveWorkout({
   onFinished: (summary: WorkoutSummary) => void;
   onSaveError: (message: string) => void;
 }) {
-  const { user } = useAuth();
+  const { user, weightUnit } = useAuth();
   const { data: library } = useExercises();
   const { data: pastSessions } = useWorkoutSessions(userId);
   const updateSession = useUpdateWorkoutSession(userId);
@@ -212,19 +219,24 @@ export function ActiveWorkout({
   // Pause freezes the displayed/saved elapsed time without touching set
   // data. pausedAt is the timestamp pausing began (null while running);
   // totalPausedMs accumulates every past pause so resuming keeps counting
-  // from where it left off instead of losing the paused interval.
-  const [pausedAt, setPausedAt] = useState<number | null>(null);
-  const [totalPausedMs, setTotalPausedMs] = useState(0);
+  // from where it left off instead of losing the paused interval. Both are
+  // persisted per session so leaving the Workout tab or backgrounding the
+  // app doesn't silently un-pause the timer when this remounts.
+  const [pausedAt, setPausedAt] = useState<number | null>(() => loadPauseState(session.id).pausedAt);
+  const [totalPausedMs, setTotalPausedMs] = useState(() => loadPauseState(session.id).totalPausedMs);
   const isFirstRender = useRef(true);
   const prevLengthRef = useRef(exercises.length);
+  const railRef = useRef<HTMLDivElement>(null);
+  const reduceMotion = useReducedMotion();
 
   useEffect(() => {
     const initialIndex = firstUnfinishedExerciseIndex(session.exercises);
     setExercises(onlyLoggedSets(session.exercises));
     setCurrentIndex(initialIndex);
     setDraftState(null);
-    setPausedAt(null);
-    setTotalPausedMs(0);
+    const pause = loadPauseState(session.id);
+    setPausedAt(pause.pausedAt);
+    setTotalPausedMs(pause.totalPausedMs);
   }, [session.id]);
 
   useEffect(() => {
@@ -257,6 +269,35 @@ export function ActiveWorkout({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exercises]);
 
+  const pastCompleted = (pastSessions ?? []).filter((s) => s.id !== session.id && !s.isActive);
+  const lastTime = (() => {
+    const ex = exercises[currentIndex];
+    return ex ? getLastCompletedSet(ex.exerciseId, pastCompleted) : null;
+  })();
+  const current = exercises[currentIndex];
+  // The first set of an exercise starts from what was lifted last time,
+  // falling back to any planned values left on an older session.
+  const draft = current
+    ? draftState?.exerciseId === current.exerciseId
+      ? draftState.set
+      : draftFor(
+          current,
+          lastTime ??
+            session.exercises.find((ex) => ex.exerciseId === current.exerciseId)?.sets.find((s) => !s.completed),
+        )
+    : undefined;
+
+  // Keep the current exercise in view on the rail, with its neighbours
+  // peeking in from either side.
+  useEffect(() => {
+    const rail = railRef.current;
+    const node = rail?.querySelector<HTMLElement>(`[data-rail-index="${currentIndex}"]`);
+    if (!rail || !node) return;
+    const target = node.offsetLeft - (rail.clientWidth - node.offsetWidth) / 2;
+    rail.scrollTo({ left: Math.max(0, target), behavior: reduceMotion ? "auto" : "smooth" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentIndex, exercises.length]);
+
   const elapsedSeconds = Math.max(
     0,
     Math.round(((pausedAt ?? now) - new Date(session.startTime).getTime() - totalPausedMs) / 1000),
@@ -264,20 +305,19 @@ export function ActiveWorkout({
   const exercisesFinished = exercises.filter((ex) => ex.finished).length;
   const bodyweight = user?.weight;
   const isLastExercise = currentIndex === exercises.length - 1;
-  const current = exercises[currentIndex];
-  const draft = current
-    ? draftState?.exerciseId === current.exerciseId
-      ? draftState.set
-      : draftFor(current, session.exercises.find((ex) => ex.exerciseId === current.exerciseId)?.sets.find((s) => !s.completed))
-    : undefined;
 
   function togglePause() {
+    const t = Date.now();
     if (pausedAt) {
-      setTotalPausedMs((ms) => ms + (Date.now() - pausedAt));
+      const nextTotal = totalPausedMs + (t - pausedAt);
+      setTotalPausedMs(nextTotal);
       setPausedAt(null);
+      setNow(t);
+      savePauseState(session.id, { pausedAt: null, totalPausedMs: nextTotal });
     } else {
-      setPausedAt(Date.now());
-      setNow(Date.now());
+      setPausedAt(t);
+      setNow(t);
+      savePauseState(session.id, { pausedAt: t, totalPausedMs });
     }
   }
 
@@ -300,8 +340,12 @@ export function ActiveWorkout({
     setDraftState({ exerciseId: current.exerciseId, set: { ...draft, ...patch } });
   }
 
+  // Weights are stored in pounds; the stepper works in the preferred unit
+  // (2.5 kg or 5 lb plates), stepping from the value as shown so kg
+  // entries don't drift.
   function stepCurrentWeight(delta: number) {
-    updateCurrentSet({ weight: Math.max(0, (draft?.weight ?? 0) + delta) });
+    const shown = draft?.weight != null ? fromLb(draft.weight, weightUnit) : 0;
+    updateCurrentSet({ weight: toLb(Math.max(0, shown + delta), weightUnit) });
   }
 
   function stepCurrentReps(delta: number) {
@@ -340,10 +384,13 @@ export function ActiveWorkout({
   // user wait on the backend to see their own workout recap.
   function saveAndFinish(exercisesToSave: WorkoutExercise[]) {
     const endTime = new Date();
+    // Finishing while paused shouldn't count the current pause as workout time.
+    const pausedMs = totalPausedMs + (pausedAt ? endTime.getTime() - pausedAt : 0);
     const totalDurationSec = Math.max(
       0,
-      Math.round((endTime.getTime() - new Date(session.startTime).getTime() - totalPausedMs) / 1000),
+      Math.round((endTime.getTime() - new Date(session.startTime).getTime() - pausedMs) / 1000),
     );
+    clearPauseState(session.id);
     const durationMins = Math.max(1, Math.round(totalDurationSec / 60));
 
     onFinished({ name: session.name, durationMins, exercises: exercisesToSave });
@@ -374,6 +421,7 @@ export function ActiveWorkout({
   }
 
   function handleCancelWorkout() {
+    clearPauseState(session.id);
     deleteSession.mutate(session.id, {
       onError: () => onSaveError("Couldn't discard the workout — check your connection and try again."),
     });
@@ -409,13 +457,11 @@ export function ActiveWorkout({
   const hasPR = Number.isFinite(currentPR);
   const isStaleActiveSession = !isSameCalendarDay(new Date(session.startTime), new Date());
 
-  const reduceMotion = useReducedMotion();
-
   return (
     <div className="mb-8">
       <Card
         variant="outline"
-        className="relative mb-4 border-hairline/60 bg-canvas/70 text-center backdrop-blur-md"
+        className="relative mb-4 text-center"
       >
         <motion.button
           type="button"
@@ -437,8 +483,8 @@ export function ActiveWorkout({
         >
           <X size={18} weight="bold" />
         </motion.button>
-        <p className="font-display text-2xl font-semibold text-ink">{formatElapsed(elapsedSeconds)}</p>
-        <p className="text-sm text-muted">
+        <p className="tabular font-display text-[2.75rem] font-semibold leading-none tracking-[-0.03em] text-ink">{formatElapsed(elapsedSeconds)}</p>
+        <p className="mt-1.5 text-sm text-muted">
           {pausedAt
             ? "Paused"
             : exercises.length > 0
@@ -446,22 +492,6 @@ export function ActiveWorkout({
               : session.name}
         </p>
 
-        {showFinishWorkoutWarning && (
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-left">
-            <p className="text-xs text-ink">
-              {exercises.length - exercisesFinished} exercise{exercises.length - exercisesFinished === 1 ? "" : "s"}{" "}
-              unfinished. Finish anyway?
-            </p>
-            <div className="flex shrink-0 gap-2">
-              <Button size="sm" variant="secondary" onClick={() => setShowFinishWorkoutWarning(false)}>
-                Cancel
-              </Button>
-              <Button size="sm" onClick={handleFinishWorkout}>
-                Finish
-              </Button>
-            </div>
-          </div>
-        )}
       </Card>
 
       {exercises.length === 0 ? (
@@ -478,37 +508,55 @@ export function ActiveWorkout({
         />
       ) : (
         <>
-          <div className="mb-2 flex items-center justify-center gap-2 overflow-x-auto pb-1">
+          {/* One connected path from the first exercise to the last. It runs
+              edge to edge, so when the workout is longer than the screen the
+              next exercise is cut off at the edge, which says there's more. */}
+          <div ref={railRef} className="no-scrollbar -mx-4 mb-2 overflow-x-auto px-4 pb-1 md:-mx-6 md:px-6">
+            <div className="mx-auto flex w-max items-center">
             {exercises.map((ex, i) => (
-              <motion.button
-                key={ex.exerciseId}
-                type="button"
-                onClick={() => goToExercise(i)}
-                aria-label={`Jump to ${ex.name}`}
-                whileTap={reduceMotion ? undefined : { scale: 0.97 }}
-                transition={springDefault}
-                className={cn(
-                  "flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold transition-colors",
-                  i === currentIndex
-                    ? "bg-brand-blue text-white"
-                    : ex.finished
-                      ? "bg-surface-card text-muted"
-                      : "border border-hairline text-ink",
+              <div key={ex.exerciseId} className="flex items-center">
+                {i > 0 && (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "h-0.5 w-4 shrink-0 rounded-pill transition-colors",
+                      exercises[i - 1].finished ? "bg-brand-blue" : "bg-surface-strong",
+                    )}
+                  />
                 )}
-              >
-                {ex.finished ? <CheckCircle size={16} weight="fill" /> : i + 1}
-              </motion.button>
+                <motion.button
+                  type="button"
+                  data-rail-index={i}
+                  onClick={() => goToExercise(i)}
+                  aria-label={`Jump to ${ex.name}`}
+                  aria-current={i === currentIndex ? "step" : undefined}
+                  whileTap={reduceMotion ? undefined : { scale: 0.97 }}
+                  transition={springDefault}
+                  className={cn(
+                    "flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold transition-colors",
+                    i === currentIndex
+                      ? "bg-brand-blue text-white"
+                      : ex.finished
+                        ? "bg-brand-blue/15 text-brand-blue"
+                        : "bg-canvas text-ink ring-2 ring-inset ring-surface-strong",
+                  )}
+                >
+                  {ex.finished && i !== currentIndex ? <Check size={16} weight="bold" /> : i + 1}
+                </motion.button>
+              </div>
             ))}
+            <span aria-hidden className="h-0.5 w-4 shrink-0 rounded-pill bg-surface-strong" />
             <motion.button
               type="button"
               onClick={() => setShowAddExercise(true)}
               aria-label="Add exercise"
               whileTap={reduceMotion ? undefined : { scale: 0.97 }}
               transition={springDefault}
-              className="flex size-9 shrink-0 items-center justify-center rounded-full border border-dashed border-hairline text-muted transition-colors hover:text-ink"
+              className="flex size-9 shrink-0 items-center justify-center rounded-full bg-brand-blue/10 text-brand-blue transition-colors active:bg-brand-blue/15"
             >
               <Plus size={16} />
             </motion.button>
+            </div>
           </div>
           <p className="mb-4 text-center text-xs text-muted">Tap any exercise to jump to it</p>
 
@@ -530,16 +578,30 @@ export function ActiveWorkout({
               <p className="mb-4 text-xs text-muted">{current.finished ? "Finished" : "Current exercise"}</p>
 
               {draft && (
-                <div className="rounded-lg bg-surface-soft p-4">
+                <div className="rounded-md bg-surface-soft p-4">
                   <div className="mb-3 flex items-center justify-between gap-2">
                     <p className="text-sm font-semibold text-ink">Set {current.sets.length + 1}</p>
                     {!isCardio && hasPR && (
                       <span className="flex items-center gap-1 text-xs font-medium text-muted">
                         <Trophy size={14} weight="fill" className="text-brand-gold" />
-                        PR: {currentPR} lb
+                        PR: <WeightValue lb={currentPR} />
                       </span>
                     )}
                   </div>
+
+                  {lastTime && !current.sets.some((s) => s.completed) && (
+                    <p className="tabular -mt-1.5 mb-3 text-xs text-muted">
+                      Filled in from last time:{" "}
+                      {isCardio
+                        ? [
+                            lastTime.distance != null && `${lastTime.distance} mi`,
+                            lastTime.duration != null && `${lastTime.duration} min`,
+                          ]
+                            .filter(Boolean)
+                            .join(", ")
+                        : `${lastTime.weight != null ? formatWeight(lastTime.weight, weightUnit) : "bodyweight"} × ${lastTime.reps ?? 0}`}
+                    </p>
+                  )}
 
                   {isCardio ? (
                     <div className="grid grid-cols-2 gap-4">
@@ -569,12 +631,20 @@ export function ActiveWorkout({
                   ) : (
                     <div className="grid grid-cols-2 gap-4">
                       <div>
-                        <p className="mb-1.5 text-xs text-muted">Weight (lbs)</p>
+                        <p className="mb-1.5 flex items-baseline justify-between gap-2 text-xs text-muted">
+                          <span>Weight ({weightUnit})</span>
+                          {draft.weight != null && (
+                            <span className="tabular text-[0.7rem]">
+                              {formatWeight(draft.weight, otherUnit(weightUnit))}
+                            </span>
+                          )}
+                        </p>
                         <Stepper
-                          value={draft.weight}
+                          value={draft.weight != null ? fromLb(draft.weight, weightUnit) : undefined}
                           onStep={stepCurrentWeight}
-                          onChange={(v) => updateCurrentSet({ weight: v })}
-                          step={WEIGHT_INCREMENT}
+                          onChange={(v) => updateCurrentSet({ weight: v == null ? undefined : toLb(v, weightUnit) })}
+                          step={weightIncrement(weightUnit)}
+                          decimal
                         />
                         {bodyweight != null && (
                           <button
@@ -582,7 +652,10 @@ export function ActiveWorkout({
                             onClick={fillBodyweight}
                             className="mt-2 text-xs font-medium text-brand-blue hover:underline"
                           >
-                            BW ({bodyweight} lbs)
+                            BW ({formatWeight(bodyweight, weightUnit)})
+                            <span className="ml-1 font-normal text-muted">
+                              {formatWeight(bodyweight, otherUnit(weightUnit))}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -606,7 +679,7 @@ export function ActiveWorkout({
               )}
 
               {current.sets.length > 0 && (
-                <div className="mt-3 rounded-lg border border-hairline">
+                <div className="mt-3 overflow-hidden rounded-md bg-surface-soft">
                   {current.sets.map((set, i) => (
                     <CompletedSetRow key={i} set={set} index={i} isCardio={isCardio} />
                   ))}
@@ -653,7 +726,51 @@ export function ActiveWorkout({
               <X size={18} />
             </button>
           </div>
-          <ExercisePicker exercises={availableToAdd} onSelect={addExerciseToWorkout} />
+          <ExercisePicker exercises={availableToAdd} onSelect={addExerciseToWorkout} allowCreate autoFocus />
+        </Modal>
+      )}
+
+      {showFinishWorkoutWarning && (
+        <Modal
+          onClose={() => setShowFinishWorkoutWarning(false)}
+          ariaLabel="Finish workout"
+          className="max-w-sm p-6"
+        >
+          <h3 className="mb-2 text-lg font-semibold text-ink">
+            Finish with {exercises.length - exercisesFinished} exercise
+            {exercises.length - exercisesFinished === 1 ? "" : "s"} left?
+          </h3>
+          <p className="mb-3 text-sm text-muted">These haven't been marked done. Sets you've logged are kept either way.</p>
+          <ul className="mb-5 overflow-hidden rounded-md bg-surface-soft">
+            {exercises.map(
+              (ex, i) =>
+                !ex.finished && (
+                  <li key={ex.exerciseId} className="border-t border-hairline first:border-t-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFinishWorkoutWarning(false);
+                        goToExercise(i);
+                      }}
+                      className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm text-ink transition-colors active:bg-surface-strong"
+                    >
+                      <span className="min-w-0 truncate">{ex.name}</span>
+                      <span className="shrink-0 text-xs text-muted">
+                        {ex.sets.filter((s) => s.completed).length} of {ex.sets.length} sets
+                      </span>
+                    </button>
+                  </li>
+                ),
+            )}
+          </ul>
+          <div className="flex flex-col gap-2">
+            <Button className="w-full" onClick={handleFinishWorkout}>
+              Finish workout
+            </Button>
+            <Button variant="secondary" className="w-full" onClick={() => setShowFinishWorkoutWarning(false)}>
+              Keep going
+            </Button>
+          </div>
         </Modal>
       )}
 

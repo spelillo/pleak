@@ -1,13 +1,22 @@
 import { useState } from "react";
-import { MagnifyingGlass } from "@phosphor-icons/react";
+import { MagnifyingGlass, Plus } from "@phosphor-icons/react";
 import { Input } from "@/components/ui/Input";
+import { CreateExerciseModal } from "@/components/workout/CreateExerciseModal";
 import type { Exercise } from "@/lib/types";
+import type { MovementType } from "@/lib/workoutGeneration";
 
 interface ExercisePickerProps {
   exercises: Exercise[];
   onSelect: (exercise: Exercise) => void;
   placeholder?: string;
   autoFocus?: boolean;
+  /** Shows a "Create exercise" button; a newly created exercise is selected. */
+  allowCreate?: boolean;
+  /** Shown before anything is typed, e.g. alternatives for a swap. */
+  suggestions?: Exercise[];
+  suggestionsLabel?: string;
+  /** What a new exercise most likely is here, e.g. Push on a push day. */
+  createDefaults?: { movementType?: MovementType; muscleGroups?: string[] };
 }
 
 function matchesQuery(exercise: Exercise, query: string) {
@@ -20,12 +29,18 @@ export function ExercisePicker({
   onSelect,
   placeholder = "Search exercises…",
   autoFocus,
+  allowCreate,
+  suggestions,
+  suggestionsLabel,
+  createDefaults,
 }: ExercisePickerProps) {
   const [query, setQuery] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
   const normalizedQuery = query.trim().toLowerCase();
   const matches = normalizedQuery
     ? exercises.filter((ex) => matchesQuery(ex, normalizedQuery)).slice(0, 8)
-    : [];
+    : (suggestions ?? []).slice(0, 8);
+  const showList = !!normalizedQuery || matches.length > 0;
 
   return (
     <div>
@@ -43,11 +58,14 @@ export function ExercisePicker({
         />
       </div>
 
-      {normalizedQuery &&
+      {!normalizedQuery && matches.length > 0 && suggestionsLabel && (
+        <p className="mt-3 px-1 text-xs font-medium text-muted">{suggestionsLabel}</p>
+      )}
+      {showList &&
         (matches.length === 0 ? (
           <p className="mt-2 px-1 text-xs text-muted">No matching exercises.</p>
         ) : (
-          <ul className="mt-2 max-h-56 overflow-y-auto rounded-lg border border-hairline">
+          <ul className="mt-2 max-h-56 overflow-y-auto rounded-md bg-surface-soft">
             {matches.map((ex, i) => (
               <li key={ex.id} className={i > 0 ? "border-t border-hairline" : ""}>
                 <button
@@ -56,7 +74,7 @@ export function ExercisePicker({
                     onSelect(ex);
                     setQuery("");
                   }}
-                  className="flex w-full flex-col items-start gap-0.5 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-soft"
+                  className="flex w-full flex-col items-start gap-0.5 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-card active:bg-surface-strong"
                 >
                   <span className="text-sm font-medium text-ink">{ex.name}</span>
                   {ex.muscleGroups.length > 0 && (
@@ -67,6 +85,31 @@ export function ExercisePicker({
             ))}
           </ul>
         ))}
+
+      {allowCreate && (
+        <button
+          type="button"
+          onClick={() => setShowCreate(true)}
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md bg-surface-card px-4 py-3 text-sm font-semibold text-brand-blue transition-[background-color,transform] duration-100 active:scale-[0.98] active:bg-surface-strong"
+        >
+          <Plus size={16} weight="bold" />
+          {normalizedQuery && matches.length === 0 ? `Create “${query.trim()}”` : "Create new exercise"}
+        </button>
+      )}
+
+      {showCreate && (
+        <CreateExerciseModal
+          initialName={normalizedQuery && matches.length === 0 ? query.trim() : ""}
+          initialMuscleGroups={createDefaults?.muscleGroups}
+          initialMovementType={createDefaults?.movementType}
+          onCreated={(ex) => {
+            setShowCreate(false);
+            setQuery("");
+            onSelect(ex);
+          }}
+          onClose={() => setShowCreate(false)}
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { CheckCircle, Trophy } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { WeightValue } from "@/components/ui/WeightValue";
 import type { WorkoutExercise } from "@/lib/types";
 
 export interface WorkoutSummary {
@@ -29,7 +30,7 @@ function ExerciseSummaryRow({ exercise }: { exercise: WorkoutExercise }) {
                 </span>
               ) : (
                 <span>
-                  {set.weight ?? 0} lbs × {set.reps ?? 0} reps
+                  <WeightValue lb={set.weight ?? 0} className="text-ink/80" /> × {set.reps ?? 0} reps
                 </span>
               )}
             </li>
@@ -55,7 +56,7 @@ export function WorkoutSummaryModal({ summary, onClose }: { summary: WorkoutSumm
           </p>
         </div>
 
-        <div className="mb-6 max-h-[45vh] overflow-y-auto rounded-lg border border-hairline px-3.5">
+        <div className="mb-6 max-h-[45vh] overflow-y-auto rounded-md bg-surface-soft px-4">
           {summary.exercises.map((exercise, i) => (
             <ExerciseSummaryRow key={i} exercise={exercise} />
           ))}

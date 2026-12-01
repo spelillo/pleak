@@ -14,7 +14,8 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Input";
 import { PillTabs } from "@/components/ui/PillTabs";
 import { useWorkoutSessions } from "@/lib/queries/workoutSessions";
-import { useAuth } from "@/contexts/auth-context";
+import { useAuth, useWeightUnit } from "@/contexts/auth-context";
+import { formatWeight } from "@/lib/units";
 import { ApiError } from "@/lib/api";
 import { computePersonalRecords } from "@/lib/personalRecords";
 import type { WorkoutSession } from "@/lib/types";
@@ -24,6 +25,7 @@ function formatDate(iso: string) {
 }
 
 function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; isOpen: boolean; onToggle: () => void }) {
+  const weightUnit = useWeightUnit();
   // Only logged sets count. Older sessions may still hold placeholder sets
   // that were never completed, so those are hidden rather than shown as
   // "incomplete".
@@ -46,7 +48,7 @@ function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; i
       </button>
 
       {isOpen && (
-        <div className="mt-4 flex flex-col gap-3 border-t border-hairline pt-4">
+        <div className="mt-4 flex flex-col gap-4 border-t border-hairline pt-4">
           {session.exercises.map((exercise) => (
             <div key={exercise.exerciseId}>
               <div className="mb-1.5 flex items-center justify-between">
@@ -66,7 +68,7 @@ function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; i
                     ) : (
                       <span>
                         {set.reps != null ? `${set.reps} reps` : "—"}
-                        {set.weight != null && ` · ${set.weight} lb`}
+                        {set.weight != null && ` · ${formatWeight(set.weight, weightUnit)}`}
                       </span>
                     )}
                   </li>
@@ -81,6 +83,7 @@ function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; i
 }
 
 function PRList({ sessions }: { sessions: WorkoutSession[] }) {
+  const weightUnit = useWeightUnit();
   const [query, setQuery] = useState("");
   const records = useMemo(() => computePersonalRecords(sessions), [sessions]);
   const filtered = records.filter((pr) => pr.exerciseName.toLowerCase().includes(query.trim().toLowerCase()));
@@ -114,7 +117,7 @@ function PRList({ sessions }: { sessions: WorkoutSession[] }) {
                 <p className="text-sm font-medium text-ink">{pr.exerciseName}</p>
                 <span className="flex shrink-0 items-center gap-1.5 text-sm font-semibold text-ink">
                   <Trophy size={16} weight="fill" className="text-brand-gold" />
-                  {pr.weight} lb
+                  {formatWeight(pr.weight, weightUnit)}
                 </span>
               </Card>
             </li>

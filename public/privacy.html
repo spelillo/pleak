@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Privacy Policy — Pleak</title>
-    <link rel="icon" type="image/x-icon" href="/pleak/favicon.ico" />
+    <link rel="icon" type="image/x-icon" href="favicon.ico" />
     <style>
       :root {
         color-scheme: light dark;
@@ -56,9 +56,8 @@
 
     <h2>What we collect</h2>
     <p>
-      When you sign in with Google, we receive your name, email address, and Google account ID from
-      Google — just enough to identify your account. We don't receive your Google password or access
-      any other Google data.
+      To create an account we store your name, email address, and PIN. Your PIN is stored
+      only as a secure hash by our authentication provider (Supabase); we never see it in plain text.
     </p>
     <p>
       Beyond that, we store the workout data you enter yourself: exercises, sets, reps, weights, workout
@@ -74,8 +73,8 @@
 
     <h2>Where it's stored</h2>
     <p>
-      Data is stored in a private Google Sheet, accessed through a Google Apps Script backend that only
-      the app's developer administers. It is not sold, shared with third parties, or used by any other
+      Data is stored in a private Supabase (Postgres) database that only the app's developer
+      administers, with access rules so each signed-in person can only read and change their own data. It is not sold, shared with third parties, or used by any other
       service.
     </p>
 
