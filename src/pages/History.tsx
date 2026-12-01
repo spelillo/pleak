@@ -24,8 +24,10 @@ function formatDate(iso: string) {
 }
 
 function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; isOpen: boolean; onToggle: () => void }) {
-  const setsCompleted = session.exercises.reduce((sum, ex) => sum + ex.sets.filter((s) => s.completed).length, 0);
-  const totalSets = session.exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
+  // Only logged sets count. Older sessions may still hold placeholder sets
+  // that were never completed, so those are hidden rather than shown as
+  // "incomplete".
+  const setsLogged = session.exercises.reduce((sum, ex) => sum + ex.sets.filter((s) => s.completed).length, 0);
 
   return (
     <Card variant="outline">
@@ -35,7 +37,7 @@ function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; i
           <p className="text-sm text-muted">
             {formatDate(session.startTime)}
             {session.durationMins != null && ` · ${session.durationMins} min`} · {session.exercises.length}{" "}
-            exercises · {setsCompleted}/{totalSets} sets
+            exercises · {setsLogged} {setsLogged === 1 ? "set" : "sets"}
           </p>
         </div>
         <span className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted">
@@ -52,7 +54,7 @@ function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; i
                 {exercise.finished && <Badge tone="blue">Finished</Badge>}
               </div>
               <ul className="flex flex-col gap-1">
-                {exercise.sets.map((set, i) => (
+                {exercise.sets.filter((set) => set.completed).map((set, i) => (
                   <li key={i} className="flex items-center gap-2 text-xs text-muted">
                     <span className="w-4 shrink-0">{i + 1}</span>
                     {exercise.exerciseType === "cardio" ? (
@@ -67,9 +69,6 @@ function SessionCard({ session, isOpen, onToggle }: { session: WorkoutSession; i
                         {set.weight != null && ` · ${set.weight} lb`}
                       </span>
                     )}
-                    <span className={set.completed ? "text-brand-blue" : ""}>
-                      {set.completed ? "Complete" : "Incomplete"}
-                    </span>
                   </li>
                 ))}
               </ul>
