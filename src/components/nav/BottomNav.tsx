@@ -17,7 +17,16 @@ export function BottomNav() {
       className="pointer-events-none fixed inset-x-0 bottom-0 z-50 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:hidden"
       aria-label="Primary"
     >
-      <div className="material-bar pointer-events-auto mx-auto flex max-w-md rounded-pill p-1">
+      {/* Backdrop that fills from behind the pill to the screen edge and runs
+          well past it. Without it the strip under the pill (gap + home
+          indicator) is see-through, and when iOS Safari's toolbar collapses
+          or expands mid-scroll the fixed bar shifts and page content shows
+          beneath it. The overhang keeps that strip covered either way. */}
+      <span
+        aria-hidden
+        className="absolute inset-x-0 top-1/2 -bottom-32 bg-linear-to-b from-page/0 to-page to-40%"
+      />
+      <div className="material-bar relative pointer-events-auto mx-auto flex max-w-md rounded-pill p-1">
         {navItems.map((item) => {
           const isActive = isItemActive(item.path, location);
           const Icon = item.icon;
