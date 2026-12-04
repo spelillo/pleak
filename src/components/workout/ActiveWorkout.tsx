@@ -22,7 +22,7 @@ import { Card } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Modal } from "@/components/ui/Modal";
-import { ExercisePicker } from "@/components/workout/ExercisePicker";
+import { ExercisePickerModal } from "@/components/workout/ExercisePickerModal";
 import { useExercises } from "@/lib/queries/exercises";
 import {
   useDeleteWorkoutSession,
@@ -714,20 +714,13 @@ export function ActiveWorkout({
       )}
 
       {showAddExercise && (
-        <Modal onClose={() => setShowAddExercise(false)} ariaLabel="Add exercise" className="max-w-sm p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-base font-semibold text-ink">Add exercise</h3>
-            <button
-              type="button"
-              onClick={() => setShowAddExercise(false)}
-              aria-label="Close"
-              className="flex size-8 items-center justify-center rounded-full text-muted hover:text-ink"
-            >
-              <X size={18} />
-            </button>
-          </div>
-          <ExercisePicker exercises={availableToAdd} onSelect={addExerciseToWorkout} allowCreate autoFocus />
-        </Modal>
+        <ExercisePickerModal
+          exercises={availableToAdd}
+          title="Add exercise"
+          allowCreate
+          onSelect={addExerciseToWorkout}
+          onClose={() => setShowAddExercise(false)}
+        />
       )}
 
       {showFinishWorkoutWarning && (
