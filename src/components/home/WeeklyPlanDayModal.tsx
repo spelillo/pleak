@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { springDefault } from "@/lib/motion";
 import { StepTrack } from "@/components/ui/StepTrack";
-import { ExercisePicker } from "@/components/workout/ExercisePicker";
+import { ExercisePickerModal } from "@/components/workout/ExercisePickerModal";
 import { useExercises } from "@/lib/queries/exercises";
 import { useSaveWeeklyPlanDay, useDeleteWeeklyPlanDay } from "@/lib/queries/weeklyPlans";
 import { useStartWorkoutSession, useWorkoutSessions } from "@/lib/queries/workoutSessions";
@@ -190,6 +190,7 @@ export function WeeklyPlanDayModal({
   }
 
   return (
+    <>
     <Modal onClose={onClose} ariaLabel={`Plan ${dayLabel}`} className="max-w-lg">
       <div className="flex items-center justify-between px-5 pb-3 pt-5">
         <div className="flex items-center gap-2">
@@ -332,19 +333,6 @@ export function WeeklyPlanDayModal({
                         </button>
                       </div>
                     </div>
-                    {swappingIndex === index && (
-                      <div className="mt-3">
-                        <ExercisePicker
-                          exercises={availableToAdd}
-                          suggestions={swapSuggestions(index)}
-                          suggestionsLabel={`Swap for another ${library?.find((ex) => ex.id === exercise.exerciseId)?.muscleGroups[0]?.toLowerCase() ?? ""} exercise, or search`}
-                          onSelect={(ex) => handleSwapExercise(index, ex)}
-                          placeholder={`Replace ${exercise.name}…`}
-                          allowCreate
-                          createDefaults={swapCreateDefaults(index)}
-                        />
-                      </div>
-                    )}
                   </Card>
                 ))}
               </div>
@@ -354,7 +342,7 @@ export function WeeklyPlanDayModal({
               type="button"
               onClick={() => {
                 setSwappingIndex(null);
-                setShowPicker((v) => !v);
+                setShowPicker(true);
               }}
               className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md bg-brand-blue/10 px-4 py-3 text-sm font-semibold text-brand-blue transition-[background-color,transform] duration-100 active:scale-[0.98] active:bg-brand-blue/15"
             >
@@ -362,21 +350,6 @@ export function WeeklyPlanDayModal({
               Add exercise
             </button>
 
-            {showPicker && (
-              <div className="mt-3">
-                <ExercisePicker
-                  exercises={availableToAdd}
-                  onSelect={(ex) => {
-                    setDraft((prev) => [...prev, toWorkoutExercise(ex)]);
-                    setShowPicker(false);
-                  }}
-                  placeholder="Search exercises to add…"
-                  autoFocus
-                  allowCreate
-                  createDefaults={{ movementType: selectedType?.movementType }}
-                />
-              </div>
-            )}
           </>
         )}
       </div>
@@ -409,5 +382,33 @@ export function WeeklyPlanDayModal({
         </div>
       )}
     </Modal>
+
+    {showPicker && (
+      <ExercisePickerModal
+        exercises={availableToAdd}
+        title="Add exercise"
+        allowCreate
+        createDefaults={{ movementType: selectedType?.movementType }}
+        onSelect={(ex) => {
+          setDraft((prev) => [...prev, toWorkoutExercise(ex)]);
+          setShowPicker(false);
+        }}
+        onClose={() => setShowPicker(false)}
+      />
+    )}
+
+    {swappingIndex !== null && draft[swappingIndex] && (
+      <ExercisePickerModal
+        exercises={availableToAdd}
+        title={`Swap ${draft[swappingIndex].name}`}
+        suggestions={swapSuggestions(swappingIndex)}
+        suggestionsLabel="Similar exercises"
+        allowCreate
+        createDefaults={swapCreateDefaults(swappingIndex)}
+        onSelect={(ex) => handleSwapExercise(swappingIndex, ex)}
+        onClose={() => setSwappingIndex(null)}
+      />
+    )}
+    </>
   );
 }
