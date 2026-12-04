@@ -13,12 +13,12 @@ human. Takes about 5 minutes.
 4. If prompted, configure the **OAuth consent screen** first:
    - User type: **External**.
    - Fill in the required app name, support email, and developer email.
-   - You can leave scopes and test users as defaults — Sign In With Google
-     only needs the default `email`/`profile` scopes.
-   - Publishing status can stay "Testing" if it's just your group; add each
-     person's Google account under **Test users**, or click **Publish App**
-     to allow any Google account (the app's own `ALLOWED_EMAILS` allowlist
-     in `Config.gs` still restricts who can actually sign in).
+   - You can leave scopes as defaults — Sign In With Google only needs the
+     default `email`/`profile` scopes.
+   - Sign-in is open to any Google account, so click **Publish App** to move
+     the consent screen out of "Testing." While it's still in Testing,
+     Google itself blocks any account that isn't explicitly added under
+     **Test users**, regardless of what the app's own code allows.
 5. Back on **Create OAuth client ID**:
    - Application type: **Web application**.
    - Name: anything, e.g. "Pleak".
@@ -43,13 +43,9 @@ human. Takes about 5 minutes.
 1. In the Apps Script editor's `Config.gs` file, set:
    ```js
    var GOOGLE_CLIENT_ID = '<the same client ID>';
-   var ALLOWED_EMAILS = ['you@example.com', 'friend@example.com'];
    ```
 2. Save, then create a new deployment version (Deploy → Manage deployments
    → edit (pencil) → New version → Deploy) so the change goes live.
 
-## Adding or removing people
-
-Edit `ALLOWED_EMAILS` in `Config.gs` and redeploy. There's no UI for this —
-it's a plain list in the script, by design, since this is a small private
-group.
+Any Google account with a verified email can sign in — there's no allowlist.
+A new account is created automatically on first sign-in.

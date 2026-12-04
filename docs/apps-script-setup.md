@@ -25,10 +25,8 @@ it doesn't matter what order you add them in.
 3. For each file in `apps-script/`: create a new script file in the editor
    (the `+` next to "Files") named to match (e.g. `Config`), and paste in
    that file's full contents.
-4. In `Config.gs`, set `GOOGLE_CLIENT_ID` and `ALLOWED_EMAILS` — see
-   [google-signin-setup.md](google-signin-setup.md) for where the client ID
-   comes from. Every Google account that should be able to sign in needs its
-   email listed in `ALLOWED_EMAILS`.
+4. In `Config.gs`, set `GOOGLE_CLIENT_ID` — see
+   [google-signin-setup.md](google-signin-setup.md) for where it comes from.
 5. Click the save icon (or `Cmd+S`).
 
 ## 3. Run setup once
@@ -62,13 +60,12 @@ it doesn't matter what order you add them in.
    - **Who has access:** Anyone
    - (This has to stay "Anyone" for an Apps Script Web App to be reachable
      from the browser at all. Signing in with Google verifies who's using
-     the *app* — the frontend won't show any data until you've signed in
-     with an email in `ALLOWED_EMAILS` — but Apps Script itself has no
-     per-request authorization. Step 6 below adds a shared-secret check so
-     the `/exec` URL isn't wide open to anyone who finds it, but it's still
-     not real per-user auth — see the comment on `isAuthorizedRequest_` in
-     `Router.gs` for the exact tradeoff. See also
-     [google-signin-setup.md](google-signin-setup.md).)
+     the *app* — the frontend won't show any data until you've signed in —
+     but Apps Script itself has no per-request authorization. Step 6 below
+     adds a shared-secret check so the `/exec` URL isn't wide open to anyone
+     who finds it, but it's still not real per-user auth — see the comment
+     on `isAuthorizedRequest_` in `Router.gs` for the exact tradeoff. See
+     also [google-signin-setup.md](google-signin-setup.md).)
 4. Click **Deploy**, authorize again if prompted.
 5. Copy the **Web app URL** it gives you (ends in `/exec`).
 

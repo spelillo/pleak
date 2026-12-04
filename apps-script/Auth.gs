@@ -13,9 +13,6 @@ function handleAuthLogin_(body) {
   if (!info.email_verified || info.email_verified === 'false') {
     throw new Error('Google account email is not verified');
   }
-  if (ALLOWED_EMAILS.indexOf(email) === -1) {
-    throw new Error('This Google account is not allowed to sign in');
-  }
 
   var config = RESOURCES.users;
   var sheet = getSheet_(config.sheet, config.headers);

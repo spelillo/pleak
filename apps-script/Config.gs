@@ -24,12 +24,6 @@
 // .env.local. See docs/google-signin-setup.md.
 var GOOGLE_CLIENT_ID = '899766933205-um8vmlar0c3jj443tqt9fhipt601gv1q.apps.googleusercontent.com';
 
-// Only these Google accounts may sign in. Add every email address in your
-// group here (case-insensitive).
-var ALLOWED_EMAILS = [
-  'spelillo11@gmail.com',
-];
-
 var RESOURCES = {
   users: {
     sheet: 'Users',
